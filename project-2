@@ -1,0 +1,28 @@
+Project - 2
+
+Retail Intelligence Copilot 
+
+
+No. The Gold layer is optional and depends on business requirements. In one production banking architecture I learned about, the organization maintained Bronze and Silver layers only. Silver acted as the reusable, trusted data layer, and different teams consumed it for their own reporting and ad hoc analytics. Gold was unnecessary because there was no specific requirement for a dedicated serving layer. We introduced Gold in our ProductPulse AI project because we needed pre-aggregated metrics for structured analytics through the AI agent.
+
+What is Lakebase Vector?
+Lakebase Vector refers to using Databricks Lakebase (PostgreSQL) with the pgvector extension to store and search vector embeddings.
+
+In simple terms, it allows us to store numerical representations of text and retrieve relevant information based on semantic similarity rather than only exact keyword matching.
+
+In your ProductPulse AI project, Lakebase is used as the vector storage and retrieval layer for RAG.
+
+
+What is RAG (Retrieval-Augmented Generation)?
+RAG stands for Retrieval-Augmented Generation.
+
+RAG is an AI technique in which an LLM retrieves relevant information from an external knowledge source before generating an answer.
+
+In simple words:
+
+Instead of asking an AI model to answer only from its existing knowledge, we first retrieve relevant information from our own data and provide it to the model as context.
+
+
+Step - 1 
+
+Analyze the Readme Read the Project Requirements
