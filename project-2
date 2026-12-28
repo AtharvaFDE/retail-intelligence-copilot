@@ -26,3 +26,1560 @@ Instead of asking an AI model to answer only from its existing knowledge, we fir
 Step - 1 
 
 Analyze the Readme Read the Project Requirements
+
+requirements.txt 
+
+databricks-sdk>=0.89.0
+databricks-sql-connector>=4.0.0
+pg8000>=1.31.0
+pandas>=2.2.0
+streamlit>=1.37.0
+python-dotenv>=1.0.1
+pypdf>=4.3.0
+
+
+Step - 2 
+
+> databricks auth profiles or do login 
+
+Step - 3 
+
+then Validate using this command 
+
+databricks bundle  validate 
+
+deploy 
+
+databricks bundle deploy 
+
+if the bundle is inserted and edeployed on a Databricks then run the first Pipeline according to databricks.yml ---->  ProductPulse AI UC Setup
+
+then Schema , Tables and Volume will be Created 
+
+using this file 
+
+00_setup_unity_catalog.py 
+
+What this notebook does
+1. Create Widgets
+- Accepts catalog and schema names.
+- Makes the notebook reusable across Dev and Prod.
+2. Create Catalog
+- Development: adidas_retail_ai_dev
+- Production: adidas_retail_ai_prod
+3. Create Schema
+- productpulse
+4. Create Unity Catalog Volume
+- raw_data
+- Stores raw CSV, JSONL and PDF files.
+5. Create Bronze Tables
+- bronze_products
+- bronze_reviews
+- bronze_support_tickets
+- bronze_orders
+- bronze_returns
+- bronze_inventory_snapshots
+- bronze_knowledge_docs
+6. Create Silver Tables
+- silver_document_chunks
+- silver_document_embeddings
+7. Create Gold Tables
+- gold_product_daily
+- gold_issue_daily
+8. Use IF NOT EXISTS
+- Allows safe reruns without recreating existing tables.
+
+Step 4 
+
+to import a raw data in a volume 
+
+
+If you want to Copy the files and sub folder in a databricks unity Catalog 
+
+> databricks fs cp -r data/raw dbfs:/Volumes/adidas_ai/products/raw_data/raw --overwrite
+
+Breakdown
+1. databricks fs cp :-	Copy files using Databricks CLI.
+2. -r :- Copy directories recursively, including files and subdirectories.
+3. data/raw :- 	Source folder on your local machine.
+4. dbfs:/Volumes/... :- 	Destination path in Databricks Unity Catalog Volume.
+5. --overwrite :- Overwrite existing files with the same names.
+
+
+or else 
+
+you can use a auot loader to upload a data for a specifc date to fetch a new data or files every sepecifc period of time....
+
+
+Yes! You can use Databricks Auto Loader instead of manually copying the entire data/raw folder every time.
+
+Auto Loader is particularly useful when you receive new files for specific dates.
+
+1. Example folder structure
+You can organize incoming files by date:
+/Volumes/adidas_retail_ai_dev/productpulse/raw_data/
+    ├── 2026-12-26/
+    │     ├── orders.csv
+    │     └── reviews.jsonl
+    ├── 2026-12-27/
+    │     ├── orders.csv
+    │     └── reviews.jsonl
+    └── 2026-12-28/
+          ├── orders.csv
+          └── reviews.jsonl
+
+
+2. Auto Loader example
+df = (
+    spark.readStream
+    .format("cloudFiles")
+    .option("cloudFiles.format", "csv")
+    .option("header", "true")
+    .option("cloudFiles.schemaLocation", schema_location)
+    .load(source_path)
+)
+
+
+Write the incoming data into a Bronze Delta table:
+query = (
+    df.writeStream
+    .format("delta")
+    .option("checkpointLocation", checkpoint_location)
+    .trigger(availableNow=True)
+    .toTable("bronze_orders")
+)
+
+query.awaitTermination()
+
+
+3. How it works
+
+
+New dated files arrive
+
+Example: 28 December orders.csv
+
+Databricks Auto Loader
+
+Discovers and processes new files
+
+Bronze Delta Table
+
+New records are ingested
+
+
+4. Important concepts
+- Incremental ingestion: Processes newly discovered files.
+- Schema evolution: Can handle supported schema changes.
+- Checkpoint: Tracks streaming progress.
+- Schema location: Stores inferred schema information.
+- AvailableNow: Processes available files and stops after catching up.
+
+
+5. In lakehouse postgrace we have created a lakehouse 
+   Such That for AI Related Module RAG Pipline which is required for the silver chunks 
+
+
+So When we Click on a Compute option and then Lakebase 
+and create for new project in lakebase  where we can create a branchs also for it to tables also and 
+if you want to query and implement Rest API on it we can implement that also....
+
+you have a SQL Editor also for it to use a SQL query 
+Monitoring and Overview also of a Data
+
+
+
+6. Create a Lakehouse Postgrace for Sliver Chunks 
+   Which is Required 
+
+> 02_build_silver_chunks.py 
+
+This notebook implements the Silver Layer of the Medallion Architecture, specifically for your RAG pipeline.
+
+1. What is the purpose of this notebook?
+Your Bronze layer contains data from three different sources:
+- Customer reviews
+- Support tickets
+- Internal PDF documents
+Each source has a different structure. The purpose of this notebook is to convert them into a common structure called Silver Document Chunks.
+
+
+2. Import PySpark functions
+
+from pyspark.sql import functions as F
+import re
+
+
+- pyspark.sql.functions: Provides Spark SQL functions for data transformations.
+- F: Short alias used to access functions such as F.col(), F.lit(), F.sha2().
+- re: Python regular expression module, used for catalog/schema validation.
+
+
+3. Widgets and environment configuration
+dbutils.widgets.text("catalog", "adidas_retail_ai_dev", "Unity Catalog catalog")
+dbutils.widgets.text("schema", "productpulse", "Unity Catalog schema")
+
+catalog = dbutils.widgets.get("catalog").strip()
+schema = dbutils.widgets.get("schema").strip()
+
+
+What are widgets?
+
+Widgets allow us to pass parameters to a Databricks notebook.
+
+For example:
+Environment	Catalog	Schema
+Dev	adidas_retail_ai_dev	productpulse
+Prod	adidas_retail_ai_prod	productpulse
+The .strip() method removes unnecessary whitespace.
+
+
+Validate catalog and schema
+identifier_pattern = r"^[A-Za-z0-9_]+$"
+
+if not re.fullmatch(identifier_pattern, catalog):
+    raise ValueError(f"Invalid catalog name: {catalog}")
+
+
+This checks whether the catalog name contains only letters, numbers and underscores.
+
+The same validation is applied to the schema.
+
+
+Select the catalog and schema
+spark.sql(f"USE CATALOG `{catalog}`")
+spark.sql(f"USE SCHEMA `{schema}`")
+
+
+This tells Spark which Unity Catalog catalog and schema to use.
+
+After this, table references such as bronze_reviews resolve inside the selected schema.
+
+
+4. Transform customer reviews
+reviews = spark.table("bronze_reviews").select(
+    F.sha2(
+        F.concat_ws(
+            "||",
+            F.lit("review"),
+            F.col("review_id"),
+            F.lit("0")
+        ),
+        256
+    ).substr(1, 24).alias("chunk_id"),
+
+
+Let's break this down.
+
+- F.lit("review"): Adds the source type.
+- F.col("review_id"): Reads the review ID.
+- F.lit("0"): Indicates the first chunk.
+- F.concat_ws("||", ...): Combines these values.
+- F.sha2(..., 256): Generates a SHA-256 hash.
+- .substr(1, 24): Keeps the first 24 characters.
+
+Why do we need this?
+
+A stable chunk ID helps identify the same review chunk when processing data again.
+
+Step 3: Select required columns
+
+F.col("review_id").alias("source_id"),
+F.lit("review").alias("source_type"),
+"product_id",
+"event_date",
+F.lit(0).alias("chunk_position"),
+F.col("review_title").alias("title"),
+F.col("review_body").alias("chunk_text"),
+
+
+Here:
+- source_id: Original review ID.
+- source_type: Identifies the source as a review.
+- product_id: Identifies the associated product.
+- event_date: Review date.
+- chunk_position: Position of the chunk.
+- title: Review title.
+- chunk_text: Actual review content.
+
+
+Step 4: Store metadata
+F.to_json(
+    F.struct(
+        "rating",
+        "sentiment",
+        "issue_tag",
+        "channel",
+        "locale",
+        "market",
+        "verified_purchase",
+    )
+).alias("metadata_json")
+
+
+Two important functions:
+- F.struct(): Groups multiple columns into a structured object.
+- F.to_json(): Converts that structure into a JSON string.
+
+
+Example :- 
+
+{
+  "rating": 2,
+  "sentiment": "negative",
+  "issue_tag": "size_issue",
+  "market": "India"
+}
+
+
+This metadata helps the RAG system understand the context of a review.
+
+
+5. Transform support tickets
+tickets = spark.table("bronze_support_tickets").select(...)
+
+
+This performs almost the same operation as reviews, but reads the support tickets table.
+
+Important differences:
+F.lit("support_ticket").alias("source_type")
+
+
+Identifies the source as a support ticket.
+F.concat(
+    F.lit("Support ticket: "),
+    F.col("reason")
+).alias("title")
+
+
+Combines a fixed prefix with the ticket reason.
+
+Example:
+Support ticket: Product sizing issue
+
+
+Why?
+
+It makes the title more descriptive and helps retrieval identify the topic.
+
+The ticket metadata includes:
+- order_id
+- reason
+- status
+- priority
+- channel
+- customer_segment
+The actual ticket description is stored in chunk_text.
+
+
+6. Transform PDF documents into chunks
+This is one of the most important parts of your RAG pipeline.
+
+Reviews and support tickets are usually short. PDFs can contain thousands of characters, so they need to be divided into smaller sections.
+
+Step 1: Define chunk size
+
+
+pdf_chunk_size = 900
+
+Each PDF chunk contains up to 900 characters.
+
+Step 2: Read PDF text from Bronze
+
+docs_base = (
+    spark.table("bronze_knowledge_docs")
+    .where(F.length(F.coalesce(F.col("body"), F.lit(""))) > 0)
+)
+
+- spark.table(): Reads the Bronze knowledge documents.
+- F.coalesce(): Replaces null body values with an empty string.
+- F.length(): Calculates text length.
+- .where(): Removes empty documents.
+
+
+
+Step 3: Calculate chunk positions
+F.explode(
+    F.sequence(
+        F.lit(0),
+        F.floor(
+            (F.length("body") - F.lit(1)) / F.lit(pdf_chunk_size)
+        ).cast("int"),
+    )
+)
+
+
+Let's understand these functions:
+Function	Purpose
+F.length()	Calculates document text length.
+F.floor()	Rounds down the calculated number.
+F.sequence()	Generates a sequence of integers.
+F.explode()	Converts array elements into separate rows.
+
+
+
+Suppose a PDF contains 2,500 characters.
+
+With a chunk size of 900:
+Original PDF text: 2,500 characters
+Chunk 0
+
+Characters 1–900
+
+
+Chunk 1
+
+Characters 901–1,800
+
+
+Chunk 2
+
+Characters 1,801–2,500
+
+
+The last chunk contains the remaining 700 characters.
+The resulting positions are:
+0
+1
+2
+
+
+F.explode() creates a separate row for each position.
+
+
+Step 4: Generate PDF chunk IDs
+F.sha2(
+    F.concat_ws(
+        "||",
+        F.col("source_type"),
+        F.col("doc_id"),
+        F.col("chunk_position")
+    ),
+    256
+).substr(1, 24).alias("chunk_id")
+
+
+This generates a unique, deterministic ID for each PDF chunk.
+
+For example:
+policy || DOC101 || 0
+policy || DOC101 || 1
+policy || DOC101 || 2
+
+
+Each chunk gets a different ID.
+
+
+Step 5: Extract actual PDF text
+F.substring(
+    F.col("body"),
+    (F.col("chunk_position") * F.lit(pdf_chunk_size)) + F.lit(1),
+    pdf_chunk_size
+).alias("chunk_text")
+
+
+F.substring() extracts the text for the corresponding chunk.
+
+For chunk position 0, it starts at character 1.
+
+For chunk position 1, it starts at character 901.
+
+For chunk position 2, it starts at character 1801.
+
+Note: This is character-based chunking, not word-based or semantic chunking. It can split a sentence between chunks.
+
+
+7. Combine all three sources
+chunks = reviews.unionByName(tickets).unionByName(docs)
+
+
+This is an important Silver-layer operation.
+
+unionByName() combines DataFrames by matching their column names instead of relying on column positions.
+
+Your three sources now have the same schema:
+Column	Purpose
+chunk_id	Unique chunk identifier
+source_id	Original record ID
+source_type	Review, support ticket or PDF
+product_id	Associated product
+event_date	Source event date
+chunk_position	Chunk sequence
+title	Document title
+chunk_text	Actual text
+metadata_json	Additional metadata
+updated_at	Processing timestamp
+This creates one unified RAG corpus.
+
+
+8. Save data into the Silver table
+chunks.write.mode("overwrite").saveAsTable(
+    "silver_document_chunks"
+)
+
+
+Breakdown:
+- chunks.write: Starts the write operation.
+- .mode("overwrite"): Replaces existing table data.
+- .saveAsTable(): Saves the DataFrame as a Delta table.
+Then:
+print(f"Silver chunk build complete: {chunks.count()} chunks")
+
+
+count() calculates the number of generated chunks and prints the result.
+
+
+What is RAG?
+RAG stands for Retrieval-Augmented Generation.
+
+It is an AI technique that allows an LLM (Large Language Model) to answer questions using relevant information retrieved from your own data sources instead of relying only on its pre-trained knowledge.
+
+In simple words:
+
+RAG = Retrieve relevant information + Give it to an LLM + Generate an answer.
+
+
+
+
+7 . 
+
+Your 03_embed_and_sync_lakebase.py is the third major processing step in ProductPulse AI.
+
+This notebook performs two important operations:
+
+Generates vector embeddings from your Silver document chunks using a Databricks embedding model.
+
+Stores those embeddings in Lakebase so your AI agent can retrieve relevant information using vector similarity search.
+
+
+2. Explanation of the code
+A. Import required libraries
+import json
+import os
+import sys
+from pathlib import Path
+
+
+Library	Purpose
+json	Converts JSON strings into Python dictionaries.
+os	Reads and sets environment variables.
+sys	Manages Python module import paths.
+Path	Locates project directories and source code.
+re	Validates catalog and schema names.
+
+
+B. Widgets and configuration
+catalog = dbutils.widgets.get("catalog").strip()
+schema = dbutils.widgets.get("schema").strip()
+embedding_model = dbutils.widgets.get("embedding_model").strip()
+
+
+These read the values passed into the notebook.
+
+For example, when you run the development target:
+catalog = adidas_retail_ai_dev
+schema = productpulse
+
+
+When you run production:
+catalog = adidas_retail_ai_prod
+schema = productpulse
+
+
+This allows the same notebook to work in both environments.
+
+C. Environment variables
+os.environ[env_name] = widget_value
+
+
+Your reusable Python package productpulse.lakebase reads its connection configuration from environment variables.
+
+For example:
+Environment variable	Purpose
+PGHOST	Lakebase hostname
+PGPORT	PostgreSQL port
+PGDATABASE	Database name
+PGUSER	Database username
+PGPASSWORD	Password or authentication token
+PGSSLMODE	SSL connection mode
+PRODUCTPULSE_EMBEDDING_MODEL	Embedding model endpoint
+This makes the same Python package reusable in Databricks notebooks, Databricks Apps and local development.
+
+
+D. Locate the Python package
+for candidate in [Path.cwd(), Path.cwd().parent]:
+    if (candidate / "src" / "productpulse").exists():
+        sys.path.insert(0, str(candidate / "src"))
+        break
+
+
+Your project structure:
+productpulse-ai/
+│
+├── notebooks/
+│   └── 03_embed_and_sync_lakebase.py
+│
+└── src/
+    └── productpulse/
+        ├── lakebase.py
+        ├── retrieval.py
+        ├── agent.py
+        └── databricks_models.py
+
+
+This code searches the current directory and its parent directory to locate src/productpulse.
+
+sys.path.insert() makes the package importable.
+
+Then:
+from productpulse.lakebase import (
+    connect,
+    init_lakebase_schema,
+    upsert_chunks
+)
+
+
+Imports three reusable functions:
+- connect: Establishes a connection to Lakebase.
+- init_lakebase_schema: Creates or prepares the required Lakebase database schema.
+- upsert_chunks: Inserts new chunks or updates existing chunks.
+
+
+E. Select the Unity Catalog environment
+spark.sql(f"USE CATALOG `{catalog}`")
+spark.sql(f"USE SCHEMA `{schema}`")
+
+
+Selects the correct environment before reading the Silver table.
+F. Read Silver document chunks
+chunks_df = spark.table("silver_document_chunks").orderBy(
+    "event_date",
+    "source_type",
+    "source_id",
+    "chunk_position",
+)
+
+
+Reads the unified RAG chunks generated by your previous notebook.
+
+It sorts them using:
+1. Event date
+2. Source type
+3. Source ID
+4. Chunk position
+Then:
+chunk_count = chunks_df.count()
+
+
+Counts the available chunks.
+
+If no chunks exist, the notebook stops:
+
+if chunk_count == 0:
+    raise RuntimeError(
+        "No rows found in silver_document_chunks."
+    )
+
+
+G. Create a temporary view
+chunks_df.createOrReplaceTempView(
+    "productpulse_chunks_to_embed"
+)
+
+
+Creates a temporary SQL view from the Spark DataFrame.
+
+This allows us to query the Silver chunks using Spark SQL.
+
+
+H. Generate embeddings using ai_query()
+This is the most important part of the notebook.
+CAST(
+    ai_query('{embedding_model_sql}', chunk_text)
+    AS ARRAY<FLOAT>
+) AS embedding
+
+
+What happens here?
+1. Takes the text from chunk_text.
+2. Sends the text to the configured Databricks embedding model.
+3. Receives a numerical vector.
+4. Stores that vector in the embedding column.
+Example:
+Original text
+These shoes are uncomfortable
+
+
+Embedding model
+
+databricks-qwen3-embedding-0-6b
+
+Numerical vector
+[0.21, 0.45, 0.78, 0.12, ...]
+
+
+
+Your SQL statement:
+CREATE OR REPLACE TABLE silver_document_embeddings AS
+SELECT
+    chunk_id,
+    source_id,
+    source_type,
+    product_id,
+    event_date,
+    chunk_position,
+    title,
+    chunk_text,
+    COALESCE(metadata_json, '{}') AS metadata_json,
+    CAST(ai_query('embedding_model', chunk_text) AS ARRAY<FLOAT>) AS embedding,
+    current_timestamp() AS embedded_at
+FROM productpulse_chunks_to_embed
+
+
+The actual code substitutes the configured model name for embedding_model.
+
+COALESCE() ensures null metadata is replaced with an empty JSON object.
+
+current_timestamp() records when the embedding was generated.
+
+The output is saved in:
+
+silver_document_embeddings
+
+
+I. Collect embeddings from Delta
+embedded_rows = [
+    row.asDict()
+    for row in spark.table("silver_document_embeddings")
+    .orderBy("event_date", "source_type", "source_id", "chunk_position")
+    .collect()
+]
+
+
+This reads the generated embeddings and collects them to the Spark driver.
+
+row.asDict() converts each Spark Row into a Python dictionary.
+
+Why?
+
+Because the Lakebase Python functions accept Python records for database insertion.
+
+Note: Collecting all rows on the driver is suitable for your current demo-sized dataset. For larger production datasets, use batched or distributed writes to avoid driver memory limitations.
+
+
+J. Prepare records for Lakebase
+lakebase_chunks.append(
+    {
+        "chunk_id": row["chunk_id"],
+        "source_id": row["source_id"],
+        "source_type": row["source_type"],
+        "product_id": row.get("product_id"),
+        "event_date": str(row["event_date"]),
+        "chunk_position": row["chunk_position"],
+        "title": row["title"],
+        "chunk_text": row["chunk_text"],
+        "metadata": json.loads(row.get("metadata_json") or "{}"),
+    }
+)
+
+
+This converts the Spark data into the format expected by your Lakebase functions.
+
+One important difference:
+- In Delta, metadata_json is stored as a JSON string.
+- In Lakebase, metadata is stored as JSONB, so json.loads() converts it into a Python dictionary for insertion.
+
+
+K. Connect to Lakebase and upsert
+with connect() as conn:
+    init_lakebase_schema(
+        conn,
+        embedding_dimensions=len(embedded_rows[0]["embedding"])
+    )
+
+    inserted = upsert_chunks(
+        conn,
+        lakebase_chunks,
+        [row["embedding"] for row in embedded_rows]
+    )
+
+
+This is the final step.
+
+1. Connect
+
+Establishes a PostgreSQL-compatible connection to Lakebase.
+
+2. Initialize schema
+
+Prepares the Lakebase tables and vector column.
+
+3. Detect embedding dimensions
+len(embedded_rows[0]["embedding"])
+
+
+Gets the number of values in the first embedding vector.
+
+4. Upsert chunks
+
+Upsert means:
+- Insert a new chunk if it doesn't exist.
+- Update the existing chunk if it already exists.
+This is useful for rerunning the embedding sync without creating duplicate chunk records, assuming upsert_chunks uses chunk_id as its conflict key.
+
+
+Semantic Search is a search technique that understands the meaning and context of a query, rather than matching only exact keywords.
+
+Example
+Suppose a customer asks:
+"These shoes hurt my feet."
+
+
+A traditional keyword search might look for the exact word "hurt".
+
+Semantic search can also find related reviews such as:
+- "Shoes are uncomfortable."
+- "Experiencing foot pain while walking."
+- "The footwear causes discomfort."
+Even though the wording is different, the meaning is similar.
+
+
+
+04_build_gold_metrics.py
+Purpose: Build Gold-layer analytical tables by aggregating structured Bronze data using PySpark.
+What this notebook does
+1. Environment Configuration
+- Reads catalog and schema through Databricks widgets.
+- Selects the appropriate Unity Catalog environment.
+2. Read Bronze Tables
+- Products
+- Reviews
+- Support Tickets
+- Orders
+- Returns
+- Inventory Snapshots
+3. Daily Aggregations
+- Calculates daily review counts and average ratings.
+- Calculates support ticket counts.
+- Calculates order counts and units sold.
+- Calculates return counts and return rates.
+- Calculates inventory availability.
+4. Window Functions
+- Uses row_number() to identify the most common issue for each product per day.
+5. Build Gold Product Metrics
+- Combines multiple datasets using joins.
+- Calculates product-level business metrics.
+- Creates gold_product_daily.
+6. Build Gold Issue Metrics
+- Combines review issues, ticket reasons and return reasons.
+- Aggregates issue counts and negative feedback.
+- Creates gold_issue_daily.
+7. Save Gold Tables
+- Uses Delta format.
+- Uses overwrite mode to rebuild the tables.
+Output Tables
+Gold Table	Purpose
+gold_product_daily	Daily product performance, sales, returns and inventory metrics.
+gold_issue_daily	Daily product issue counts and negative feedback metrics.
+
+
+
+05_manual_agent_demo.py is not the actual Streamlit application. It is an optional notebook used to test the AI agent before using the application.
+Purpose of this notebook
+1. Configure Credentials
+- Lakebase connection details.
+- Embedding model endpoint.
+- LLM chat endpoint.
+2. Set Environment Variables
+- Passes notebook widget values to the reusable Python package.
+3. Import Agent Functions
+- answer_question() from productpulse.agent.
+- connect() from productpulse.lakebase.
+4. Execute a Test Question
+- Tests a predefined business question:
+- Why are customers returning RUN-ULTRA-01, and what should support agents do next?
+5. Test Agent Capabilities
+- Conversation memory.
+- RAG retrieval.
+- SQL metrics, when configured.
+- LLM answer generation.
+6. Display Results
+- Prints the generated answer.
+- Displays retrieved evidence.
+
+
+
+
+Configure Lakebase Connection and Run Databricks Workflow
+Step 1: Get Lakebase Connection Details
+1. Open your Databricks workspace.
+2. Navigate to Lakebase Postgres.
+3. Open your ProductPulse AI Lakebase project.
+4. Select the required branch, such as production or dev.
+5. Click Connect.
+6. Select the database databricks_postgres.
+7. Select your database role.
+8. Under Parameters only, view the connection details.
+docs.databricks.com
+The connection details include:
+Parameter	Description
+PGHOST	Lakebase hostname
+PGDATABASE	Database name
+PGUSER	Database username
+PGPASSWORD	Authentication token
+PGSSLMODE	SSL connection mode
+PGPORT	PostgreSQL port, generally 5432
+Important: The connection details shown in the sample screenshot are for demonstration only. Do not reuse them as your actual project credentials.
+Step 2: Copy the Authentication Token
+1. In the Lakebase connection window, click Copy OAuth token.
+2. This copies the authentication token.
+3. Use this token as the pg_password value when configuring the Databricks job.
+Security note
+The OAuth token is temporary and expires after a limited period. Generate a fresh token when required. Never commit it to GitHub or share it publicly.
+Step 3: Open Jobs & Pipelines
+1. Navigate to Jobs & Pipelines in your Databricks workspace.
+2. Open ProductPulse AI Daily Pipeline.
+3. You will see the configured pipeline and its tasks.
+4. The scheduled pipeline may be paused by default.
+databrickster.medium.com
+Step 4: Run with Different Settings
+1. Click the dropdown arrow beside Run now.
+2. Select Run now with different settings.
+3. Review the job parameters.
+Step 5: Configure Job Parameters
+Provide the Lakebase connection details in the corresponding parameters.
+Job parameter	Value
+pg_host	Your actual PGHOST
+pg_port	5432
+pg_database	databricks_postgres
+pg_user	Your actual PGUSER
+pg_password	Copied OAuth authentication token
+pg_sslmode	require
+embedding_model	databricks-qwen3-embedding-0-6b
+Also verify that the catalog and schema parameters are configured for the intended environment.
+Step 6: Execute the Pipeline
+1. Verify all required parameters.
+2. Click Run now.
+3. Monitor the execution under the Runs tab.
+4. Check the status of each task.
+Your pipeline contains these tasks:
+- ingest_raw_to_bronze
+- build_silver_chunks
+- build_gold_metrics
+- embed_and_sync_lakebase
+medium.com
+Step 7: Verify Execution
+Check that all tasks complete successfully.
+
+In particular, verify that:
+- Bronze tables contain ingested data.
+- Silver document chunks are generated.
+- Gold metrics tables are populated.
+- Embeddings are generated.
+- Chunks are successfully synchronized to Lakebase.
+Expected result: Your ProductPulse AI data pipeline completes execution, and the Lakebase vector store is populated with the document chunks and embeddings required for RAG retrieval.
+
+
+
+
+Step 8: Verify Data in Unity Catalog
+After the pipeline completes successfully, verify that the data has been populated in Unity Catalog.
+1. Open Catalog in your Databricks workspace.
+2. Select your project catalog:
+   - adidas_retail_ai_dev for Development.
+   - adidas_retail_ai_prod for Production.
+3. Open the productpulse schema.
+4. Select any table, such as:
+   - bronze_orders
+   - bronze_reviews
+   - silver_document_chunks
+   - gold_product_daily
+   - gold_issue_daily
+5. Open the table and select the Sample Data or preview option.
+6. Connect to an available SQL Warehouse if prompted.
+7. View the table records to verify that your pipeline has successfully populated the data.
+
+
+Yes, exactly! Once you deploy the Streamlit application, the AI Agent becomes accessible through the application interface.
+
+But remember, the agent logic already exists in your project. Deploying the Streamlit app makes it available for users to interact with.
+
+
+1. Data Engineering Pipeline
+
+Bronze → Silver → Gold
+
+2. Embeddings and Lakebase
+
+Vector embeddings + pgvector
+
+3. Deploy Streamlit Application
+
+Databricks Apps
+
+4. AI Agent
+
+Agent logic · SQL · RAG · Memory · LLM
+
+5. User asks a question
+
+Receives an intelligent answer with supporting evidence
+
+
+
+Databricks Application (Streamlit App)
+This is the final application layer of your ProductPulse AI project. It provides a user interface where users can interact with the AI Agent.
+What happens in this stage?
+1. Prepare the Application
+- Configure the Streamlit application.
+- Set up app/app.py.
+- Configure app.yml and application dependencies.
+2. Configure Environment Variables
+- Lakebase connection details.
+- Embedding model endpoint.
+- LLM endpoint.
+- SQL Warehouse configuration.
+3. Connect Application with Agent
+- Import agent logic from productpulse.agent.
+- Connect RAG retrieval.
+- Connect conversation memory.
+- Connect SQL metrics.
+4. Configure Databricks App
+- Create a Databricks App.
+- Configure the application source directory.
+- Set required permissions and resources.
+5. Deploy Streamlit Application
+- Deploy the application using Databricks Apps.
+- Start the application.
+- Verify deployment logs and application status.
+6. Interact with AI Agent
+- Ask questions about products.
+- Retrieve customer feedback.
+- Analyse return reasons.
+- Check product performance.
+- Get recommendations supported by retrieved evidence.
+
+
+
+Yes, exactly! In your ProductPulse AI project, when a user submits a question, the AI Agent determines which tools or data sources are needed to answer it.
+
+This process is called Agent Routing or Tool Selection.
+How your agent decides
+User submits a question
+
+AI Agent / Planner
+
+Understands the question and selects the required tools
+
+RAG
+
+Reviews, tickets and PDF evidence from Lakebase vector search.
+
+
+SQL
+
+Business metrics from Gold tables through SQL Warehouse.
+
+
+Memory
+
+Previous conversation and user preferences from Lakebase.
+
+
+Hybrid
+
+Combines multiple sources when required.
+
+
+
+LLM generates the final answer
+
+
+Examples
+User question	Agent routing
+Why are customers complaining about shoe quality?	RAG
+Which product has the highest return rate?	SQL Warehouse
+What was the product we discussed earlier?	Memory
+Why is this product's return rate increasing, and what are customers saying?	Hybrid
+
+
+
+
+ProductPulse AI: Databricks Apps Deployment and Configuration
+The final stage of ProductPulse AI is deploying the Streamlit application using Databricks Apps. This allows users to interact with the AI Agent through a web-based interface.
+1. Create a Databricks App
+1. Open your Databricks workspace.
+2. Navigate to Compute.
+3. Open the Apps tab.
+4. Click Create App.
+5. Enter your application name, for example product-pulse-ai-userview.
+6. Select the application framework.
+Available approach:
+- Streamlit: For building Python-based interactive applications.
+- Custom App: For applications built using your preferred frontend framework and backend.
+For ProductPulse AI, we selected Streamlit.
+
+2. Understand Application Files
+Two important files are used in your project:
+File	Responsibility
+app.yml	Defines the command and environment configuration used to run the application.
+app/app.py	Contains the actual Streamlit application code and user interface.
+You can also run the Streamlit application locally from your VS Code terminal for development and testing.
+3. Configure app.yml
+The app.yml file defines the command that the Databricks runtime executes to start your Streamlit application.
+
+Your configuration:
+
+
+command: ["streamlit", "run", "app/app.py"]
+
+env:
+  - name: "PYTHONPATH"
+    value: "/app/python/source_code/src:/app/python/source_code"
+
+  - name: "STREAMLIT_GATHER_USAGE_STATS"
+    value: "false"
+
+  - name: "PRODUCTPULSE_CATALOG"
+    value: "adidas_retail_ai"
+
+  - name: "PRODUCTPULSE_SCHEMA"
+    value: "productpulse"
+
+  - name: "PRODUCTPULSE_EMBEDDING_MODEL"
+    value: "databricks-qwen3-embedding-0-6b"
+
+  - name: "PRODUCTPULSE_LLM_ENDPOINT"
+    value: "databricks-meta-llama-3-3-70b-instruct"
+
+  - name: "DATABRICKS_SQL_HTTP_PATH"
+    value: "/sql/1.0/warehouses/8487601aba8d461d"
+
+  - name: "LAKEBASE_ENDPOINT"
+    valueFrom: "postgres"
+
+
+Understanding each configuration
+A. Application startup command
+command: ["streamlit", "run", "app/app.py"]
+
+
+- Starts Streamlit.
+- Executes app/app.py.
+- Launches your ProductPulse AI user interface.
+B. PYTHONPATH
+
+
+- name: "PYTHONPATH"
+  value: "/app/python/source_code/src:/app/python/source_code"
+
+
+Defines the Python import paths so the application can access your reusable productpulse package.
+
+C. Catalog and Schema
+
+- name: "PRODUCTPULSE_CATALOG"
+  value: "adidas_retail_ai"
+
+- name: "PRODUCTPULSE_SCHEMA"
+  value: "productpulse"
+
+
+Specify where your application reads structured data from Unity Catalog.
+
+For your Dev/Prod setup, these values should match the selected environment.
+
+D. Embedding Model
+- name: "PRODUCTPULSE_EMBEDDING_MODEL"
+  value: "databricks-qwen3-embedding-0-6b"
+
+
+This is the embedding model used to convert the user's question into a numerical vector.
+
+That vector is used for semantic search to retrieve relevant document chunks from Lakebase.
+
+E. LLM Endpoint
+- name: "PRODUCTPULSE_LLM_ENDPOINT"
+  value: "databricks-meta-llama-3-3-70b-instruct"
+
+
+This is the chat model endpoint used to generate the final answer.
+
+It receives the user's question and relevant retrieved context, along with SQL results or conversation context when required.
+
+F. SQL Warehouse HTTP Path
+- name: "DATABRICKS_SQL_HTTP_PATH"
+  value: "/sql/1.0/warehouses/8487601aba8d461d"
+
+
+This identifies the SQL Warehouse that the agent uses to execute structured analytical queries.
+
+For example, when a user asks:
+
+"Which product has the highest return rate?"
+
+The agent can select the SQL route and execute a query against the Gold tables through the configured SQL Warehouse.
+
+How to get the HTTP Path:
+1. Open Databricks.
+2. Navigate to SQL Warehouses.
+3. Select your SQL Warehouse.
+4. Open Connection details.
+5. Copy the HTTP Path.
+6. Add it to DATABRICKS_SQL_HTTP_PATH.
+
+
+
+G. Lakebase Endpoint Resource
+- name: "LAKEBASE_ENDPOINT"
+  valueFrom: "postgres"
+
+
+This connects your Databricks App to the Lakebase resource attached to the application.
+
+The resource key postgres must match the resource key configured in the Databricks App.
+
+Lakebase stores:
+- RAG document chunks and vector embeddings.
+- Conversation memory.
+- User preferences and conversation context.
+4. How Does the Application Get Lakebase Credentials?
+This is an important part of the application architecture.
+
+You don't need to hardcode the Lakebase password in app.yml.
+
+The process works as follows:
+Databricks App
+
+Attached Lakebase Resource
+
+Resource key: postgres
+
+Databricks Resource Resolution
+
+Provides the endpoint configuration and supported authentication integration.
+
+Application Authentication
+
+Uses the supported OAuth/database credential mechanism.
+
+Lakebase PostgreSQL Connection
+
+
+In simple words:
+1. Attach the Lakebase database as an application resource.
+2. Configure its resource key as postgres.
+3. Reference it using valueFrom: "postgres" in app.yml.
+4. Databricks makes the configured resource available to the application.
+5. Your application uses the appropriate Databricks-supported authentication mechanism to connect.
+Important distinction: valueFrom: "postgres" provides the resource configuration. It does not automatically create every PostgreSQL connection credential as a PGPASSWORD environment variable. Your application or Lakebase connection helper must use the supported OAuth credential-generation flow and the required permissions.
+5. Configure the Application Source
+When creating the Databricks App:
+1. Configure the required Git and application settings if using a Git-based source.
+2. Configure the application resources.
+3. Attach the required Lakebase resource.
+4. For the initial deployment in this project, select the existing project folder uploaded to the Databricks Workspace as the application source.
+5. Make sure the selected source folder contains the required application files.
+
+
+
+productpulse-ai/
+│
+├── app/
+│   └── app.py
+│
+├── src/
+│   └── productpulse/
+│       ├── agent.py
+│       ├── retrieval.py
+│       ├── lakebase.py
+│       └── databricks_models.py
+│
+├── notebooks/
+├── data/
+├── sql/
+├── app.yml
+├── databricks.yml
+└── requirements.txt
+
+
+Important: Select the project root folder, not only the app folder, because the application imports Python modules from src/productpulse.
+6. Deploy the Databricks Application
+Once the application compute is ready:
+1. Open the created Databricks App.
+2. Verify its source folder.
+3. Verify its resources and environment configuration.
+4. Click Deploy.
+5. Wait for the deployment to complete.
+6. Open the application URL.
+7. Test the ProductPulse AI interface.
+
+
+
+7. How to Deploy Latest Changes
+Whenever you make changes to your local project in VS Code, you need to update the deployed application.
+
+Follow this sequence:
+1. Update the project in VS Code
+   
+   Make changes to app.py, Python modules, YAML or other project files.
+2. Deploy the latest bundle
+   
+   Run the command in your project terminal:
+   databricks bundle deploy
+3. Open Databricks Apps
+   
+   Navigate to your ProductPulse AI application.
+4. Click Deploy
+   
+   Select the updated project source folder if prompted and deploy the latest version.
+5. Verify the application
+   
+   Check deployment status and logs, then open the application to test the latest changes.
+
+The bundle deployment updates the workspace files and resources managed by your bundle. The separate Databricks App deployment publishes the application source. Running both steps ensures the app can use the latest deployed files.
+
+
+8. Final ProductPulse AI Application
+
+
+Once deployment is successful, users can:
+- Ask product-related questions.
+- Retrieve customer reviews and support evidence through RAG.
+- Query business metrics through SQL Warehouse.
+- Use conversation memory for follow-up questions.
+- Receive LLM-generated answers grounded in available business data.
+Final architecture: Unity Catalog + Delta Lake + Databricks Workflows + Lakebase + pgvector + SQL Warehouse + AI Agent + Databricks Apps (Streamlit).
+
+
+
+
+Databricks Apps: Configure Lakebase Resource
+Databricks Apps provides a Settings section where you can attach a Lakebase PostgreSQL database directly to your application.
+
+The advantage is that you don't need to manually enter or hardcode database passwords in your app.yml file.
+1. Open Databricks App Settings
+1. Open your Databricks workspace.
+2. Navigate to Compute → Apps.
+3. Select your ProductPulse AI application.
+4. Open the Settings tab.
+You will find several configuration sections:
+- General
+- Resources
+- User authorization
+- Compute
+- App telemetry
+2. Add a Lakebase Resource
+1. Navigate to the Resources section.
+2. Click Add resource.
+3. Select Database as the resource type.
+4. Select your Lakebase project.
+5. Select the required branch, such as production or dev.
+6. Select the database, such as databricks_postgres.
+7. Configure the required permission, such as Can connect and create.
+8. Enter a Resource key.
+
+
+3. Configure the Resource Key
+The Resource key is important because it connects the Lakebase resource configured in Databricks Apps with your application configuration.
+
+For example, suppose you enter:
+postgres_rsc
+
+
+as the Resource key in Databricks Apps.
+
+You must use exactly the same value in your VS Code project's app.yml:
+- name: "LAKEBASE_ENDPOINT"
+  valueFrom: "postgres_rsc"
+
+
+Important
+ The resource key must match exactly in both places.
+Location	Value
+Databricks Apps → Settings → Resources → Resource key	postgres_rsc
+VS Code → app.yml → valueFrom	postgres_rsc
+If you use postgres in one place and postgres_rsc in the other, the resource reference will not match.
+4. Save the Resource Configuration
+1. Verify the selected Lakebase project.
+2. Verify the branch and database.
+3. Verify the permission.
+4. Verify the Resource key.
+5. Click Save.
+Your Databricks App is now configured with the Lakebase database resource.
+5. How Does Authentication Work?
+The connection process is:
+
+
+Databricks Apps Settings
+
+Attach Lakebase database resource
+
+Resource Key
+
+postgres_rsc
+
+app.yml
+
+valueFrom: postgres_rsc
+
+Databricks App Resource Integration
+
+Provides the configured database resource and supported authentication integration
+
+Lakebase PostgreSQL
+
+RAG vectors and conversation memory
+
+
+Why don't we manually provide credentials?
+Databricks Apps supports managed resource integration and authentication.
+- You attach the Lakebase database through Settings.
+- Databricks manages the resource integration.
+- Your application references the resource through its key.
+- The application uses the supported authentication mechanism to establish the database connection.
+Your application still needs to implement the appropriate connection logic and have the required permissions. The resource key itself is not a password or an authentication token.
+6. Final Configuration Example
+Your app.yml should contain:
+
+
+- name: "LAKEBASE_ENDPOINT"
+  valueFrom: "postgres_rsc"
+
+
+And your Databricks Apps Settings should contain:
+Resource type: Database
+Branch: production
+Database: databricks_postgres
+Permission: Can connect and create
+Resource key: postgres_rsc
+
+
+Key takeaway: You configure the actual Lakebase database resource in Databricks Apps Settings, then reference it in app.yml using the same Resource key. This avoids manually storing database passwords in your application configuration.
+
+
+
+Next Step: app/app.py – Streamlit UI Development
+The next part of ProductPulse AI is the frontend application, developed using Streamlit.
+
+The app.py file is responsible for creating the user interface through which users interact with the ProductPulse AI Agent.
+What does app.py handle?
+1. Application Layout
+- Creates the main application dashboard.
+- Displays the ProductPulse AI branding and navigation.
+2. Prompt Library
+- Provides predefined questions.
+- Allows users to select example prompts.
+3. User Input
+- Provides a text input area.
+- Accepts natural-language business questions.
+4. Agent Integration
+- Connects the UI with productpulse.agent.
+- Sends user questions to the agent.
+5. Agent Response
+- Displays the generated answer.
+- Shows retrieved evidence and relevant information.
+6. Conversation Memory
+- Maintains session context.
+- Supports follow-up questions.
+7. Status Indicators
+- Displays application configuration status.
+- Shows SQL, RAG and Lakebase connectivity information where implemented.
+Application interaction flow
+User Interface – app.py
+
+User enters a question
+
+productpulse.agent
+
+RAG / SQL / Memory / Hybrid
+
+Display AI-generated answer in Streamlit
+
+
+Technologies used
+- Python
+- Streamlit
+- Databricks Apps
+- Databricks SQL Warehouse
+- Lakebase
+- AI Agent integration
+
+
+
+We'll verify the Databricks App service principal and grant the required permissions, such as:
+- SQL Warehouse: CAN USE
+- Catalog: USE CATALOG
+- Schema: USE SCHEMA
+- Required tables: SELECT
+We'll still identify the actual error first, rather than assuming every error is permission-related.
+
+
+
+1. Databricks permissions (Unity Catalog + SQL Warehouse)
+Grant these permissions to your Databricks App service principal:
+Resource	Permission
+SQL Warehouse	CAN USE
+Catalog adidas_retail_ai	USE CATALOG
+Schema productpulse	USE SCHEMA
+gold_product_daily	SELECT
+gold_issue_daily	SELECT
+silver_document_chunks	SELECT
+SQL commands:
+GRANT USE CATALOG
+ON CATALOG adidas_retail_ai
+TO `cbd7b83-49a5-400b-b22f-43fe41f7506b`;
+
+GRANT USE SCHEMA
+ON SCHEMA adidas_retail_ai.productpulse
+TO `cbd7b83-49a5-400b-b22f-43fe41f7506b`;
+
+GRANT SELECT
+ON TABLE adidas_retail_ai.productpulse.gold_product_daily
+TO `cbd7b83-49a5-400b-b22f-43fe41f7506b`;
+
+GRANT SELECT
+ON TABLE adidas_retail_ai.productpulse.gold_issue_daily
+TO `cbd7b83-49a5-400b-b22f-43fe41f7506b`;
+
+GRANT SELECT
+ON TABLE adidas_retail_ai.productpulse.silver_document_chunks
+TO `cbd7b83-49a5-400b-b22f-43fe41f7506b`;
+
+
+Also grant CAN USE on the SQL Warehouse through its Permissions page.
+2. Lakebase PostgreSQL permissions
+Open:
+
+Lakebase → ProductPulse AI → production → SQL Editor
+
+Select the databricks_postgres database.
+
+Grant permissions to the App's database runtime identity:
+GRANT USAGE ON SCHEMA public
+TO "cbd7b83-49a5-400b-b22f-43fe41f7506b";
+
+GRANT SELECT, INSERT, UPDATE, DELETE
+ON TABLE rag_chunks
+TO "cbd7b83-49a5-400b-b22f-43fe41f7506b";
+
+GRANT SELECT, INSERT, UPDATE, DELETE
+ON TABLE conversation_memory
+TO "cbd7b83-49a5-400b-b22f-43fe41f7506b";
+
+GRANT USAGE, SELECT
+ON ALL SEQUENCES IN SCHEMA public
+TO "cbd7b83-49a5-400b-b22f-43fe41f7506b";
+
+
+Important identity distinction
+The UUID in your screenshot is the Databricks App service principal ID. Do not automatically assume it is also the PostgreSQL runtime username.
+
+For Lakebase, use the actual database role resolved for your App runtime. If it differs, replace the UUID with that role.
+3. What each permission enables
+Component	Purpose
+Databricks SQL Warehouse	Executes structured SQL queries
+Unity Catalog	Controls access to Gold and Silver tables
+Lakebase rag_chunks	Stores and retrieves vector embeddings
+Lakebase conversation_memory	Reads and writes conversation memory
+Final workflow: Grant the appropriate permissions in both systems, verify the identities, then test the SQL and RAG routes separately in your Streamlit App.

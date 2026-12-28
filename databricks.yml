@@ -1,3 +1,4 @@
+
 bundle:
   name: productpulse_ai
 
@@ -23,6 +24,7 @@ resources:
 
     productpulse_daily_pipeline:
       name: ProductPulse AI Daily Pipeline
+
       environments:
         - environment_key: productpulse_serverless_env
           spec:
@@ -31,6 +33,7 @@ resources:
               - "pypdf>=4.3.0"
               - "pg8000>=1.31.0"
               - "databricks-sdk>=0.89.0"
+
       parameters:
         - name: pg_host
           default: ""
@@ -46,10 +49,12 @@ resources:
           default: "require"
         - name: embedding_model
           default: "databricks-qwen3-embedding-0-6b"
+
       schedule:
         quartz_cron_expression: "0 0 9 * * ?"
         timezone_id: "Asia/Kolkata"
         pause_status: PAUSED
+
       tasks:
         - task_key: ingest_raw_to_bronze
           notebook_task:
@@ -58,6 +63,7 @@ resources:
               catalog: ${var.catalog}
               schema: ${var.schema}
           environment_key: productpulse_serverless_env
+
         - task_key: build_silver_chunks
           depends_on:
             - task_key: ingest_raw_to_bronze
@@ -67,6 +73,7 @@ resources:
               catalog: ${var.catalog}
               schema: ${var.schema}
           environment_key: productpulse_serverless_env
+
         - task_key: build_gold_metrics
           depends_on:
             - task_key: build_silver_chunks
@@ -76,6 +83,7 @@ resources:
               catalog: ${var.catalog}
               schema: ${var.schema}
           environment_key: productpulse_serverless_env
+
         - task_key: embed_and_sync_lakebase
           depends_on:
             - task_key: build_silver_chunks
@@ -92,5 +100,12 @@ resources:
               pg_sslmode: "{{job.parameters.pg_sslmode}}"
               embedding_model: "{{job.parameters.embedding_model}}"
           environment_key: productpulse_serverless_env
+
       queue:
         enabled: true
+
+targets:
+  default:
+    default: true
+    workspace:
+      host: https://dbc-c75569df-547e.cloud.databricks.com
